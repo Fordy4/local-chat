@@ -1,0 +1,42 @@
+Local Chat 1.0.0 third-party notices
+
+The MIT License in LICENSE.txt covers Local Chat's first-party code.
+The terms below apply to the individual third-party components.
+
+Inference uses llama.cpp b13065 and its ggml sources. The local text chat
+integration incorporates and adapts selected native sources. YaRN rotary
+embedding code is MIT licensed, copyright (c) 2023 Jeffrey Quesnelle and
+Bowen Peng. The MIT grant below also applies to that code.
+
+Dear ImGui v1.93.1 incorporates stb_rect_pack, stb_textedit and stb_truetype,
+copyright (c) 2017 Sean Barrett, under the MIT option. Its stb.h
+decompressor by Sean Barrett is public domain. The embedded ProggyClean
+font is copyright (c) 2004, 2005 Tristan Grimmer. ProggyForever is
+copyright (c) 2026 Disco Hello and copyright (c) 2019, 2023 Tristan
+Grimmer. Both fonts use the MIT license. The Japanese character range
+table adapts the Agency for Cultural Affairs Joyo list and Ministry of
+Justice Jinmeiyo list under CC BY 4.0. Sources and license:
+https://www.bunka.go.jp/kokugo_nihongo/sisaku/joho/joho/kijun/naikaku/kanji/
+http://www.moj.go.jp/MINJI/minji86.html
+https://creativecommons.org/licenses/by/4.0/
+
+nlohmann JSON 3.12.0 uses the MIT license. Its single header also credits
+Evan Nemerson (2016-2021), the Abseil Authors (2018), Björn Hoehrmann
+(2008-2009) and Florian Loitsch (2009).
+
+SQLite 3.55.0 comes from the official 3550000 amalgamation. Its authors
+dedicated the deliverable code to the public domain.
+https://www.sqlite.org/copyright.html
+
+The Microsoft Visual C++ 2022 runtime is proprietary software, copyright
+Microsoft Corporation. Distribution as part of this application is subject
+to the applicable Microsoft Visual Studio license and Distributable Code
+terms. The dynamic CRT editions include selected x64 Microsoft.VC143.CRT
+files from the licensed Redist directory. The CUDA edition incorporates
+the static runtime. Windows supplies its system libraries.
+https://learn.microsoft.com/en-us/visualstudio/releases/2022/redistribution
+https://visualstudio.microsoft.com/license-terms/vs2022-ga-community/
+
+See RUNTIME-TERMS.txt for the terms for recipients and distributors.
+MSVC STL headers are copyright Microsoft Corporation and identify
+Apache-2.0 WITH LLVM-exception. See Apache-LLVM.txt.

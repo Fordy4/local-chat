@@ -1,0 +1,43 @@
+Local Chat v1.0.0 | Binary component terms
+
+These terms cover the proprietary components identified below. The MIT
+license covers Local Chat's first-party code. The incorporated open-source
+components retain the rights and notices in THIRD-PARTY.txt.
+
+Microsoft runtime (all editions)
+
+You may use the included Microsoft runtime object code with Local Chat.
+Keep the copyright, trademark and other proprietary notices intact.
+Do not reverse engineer, decompile or disassemble the Microsoft code
+except to the extent applicable law or applicable third-party license
+terms permit. Microsoft reserves rights it has not granted. Do not use
+Microsoft's marks to imply sponsorship or endorsement.
+
+If authorized to redistribute the runtime, distribute it only with the
+application, in its supplied form, under the applicable Distributable
+Code provisions. Require your distributors and external end users to
+agree to terms protecting that code at least to the extent required by
+the Visual Studio Community 2022 agreement. These terms incorporate
+the applicable protections in that agreement for the Microsoft code.
+They do not grant rights to distribute the development tools or to
+relicense the runtime under MIT. The same protection applies to runtime
+code linked into the CUDA executable.
+
+Microsoft agreement, including section 4, and Distributable List
+https://visualstudio.microsoft.com/license-terms/vs2022-ga-community/
+https://learn.microsoft.com/en-us/visualstudio/releases/2022/redistribution
+
+NVIDIA components (CUDA edition only)
+
+You may access the included CUDA components only through Local Chat.
+The applicable license grant, restrictions and intellectual-property
+protections in the accompanying NVIDIA-LICENSE.txt apply to these
+components, including sections 1.1.2 and 1.2 and Attachment A. Do not
+extract them for use by another application, distribute them separately,
+remove proprietary notices, or sublicense them under the MIT license.
+Any permitted onward distribution must preserve the application-only
+restriction, the applicable NVIDIA conditions and all supplied notices.
+Separate licenses identified for third-party components continue to apply.
+
+The vendor agreements govern the scope of the vendor rights. This file
+grants no additional rights in Microsoft or NVIDIA software.

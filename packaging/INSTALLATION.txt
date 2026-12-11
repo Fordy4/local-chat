@@ -1,0 +1,32 @@
+Local Chat 1.0.0 for Windows 11 x64
+
+Verify the edition's setup executable against the published SHA256SUMS.txt.
+Run Setup, review the runtime terms and select "I accept the agreement" to
+continue. Setup installs for the current user. Choose an empty local folder.
+Launch Local Chat from the Start menu or the optional desktop shortcut.
+
+To change editions or reinstall, close Local Chat, uninstall the installed
+edition in Windows Settings > Apps > Installed apps, then run the new setup.
+Uninstall removes the installed program files and shortcuts. Your chats,
+settings, registered model paths and GGUF files are preserved.
+
+README.txt and INVENTORY.csv describe the original application payload.
+Recipient-Agreement.txt contains the edition's runtime terms as displayed
+by Setup. LICENSE.txt covers Local Chat's first-party code. THIRD-PARTY.txt
+and Apache-LLVM.txt accompany the application components.
+
+This installer uses Inno Setup 7.1.1 by Jordan Russell and Martijn Laan.
+The original setup framework license is in Inno-Setup-License.txt.
+
+
+Setup is made using RemObjects Pascal Script by Carlo Kok and RemObjects
+Software, LLC. Source: https://github.com/remobjects/pascalscript
+
+The setup loader uses Igor Pavlov's LZMA decoder (LZMA SDK 4.40).
+Inno Setup identifies the original LGPL/CPL linking exception in its
+component inventory. Igor Pavlov also permits old LZMA SDK versions to
+be used as public domain. The setup engine uses LZMA SDK code and zlib,
+copyright Jean-loup Gailly and Mark Adler, for decompression.
+https://github.com/jrsoftware/issrc/blob/is-7_1_1/SBOM.spdx.json
+https://sourceforge.net/p/sevenzip/discussion/45797/thread/685169cf/
+https://zlib.net/zlib_license.html

@@ -1,0 +1,35 @@
+function(add_bounded_renderer target common_dir)
+    include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/renderer-inputs.cmake")
+    foreach(entry IN LISTS renderer_inputs)
+        string(REPLACE "|" ";" pair "${entry}")
+        list(GET pair 0 file)
+        list(GET pair 1 expected)
+        if(NOT EXISTS "${common_dir}/${file}")
+            message(FATAL_ERROR "Unexpected pinned renderer source: ${file}")
+        endif()
+        file(SHA256 "${common_dir}/${file}" actual)
+        if(NOT actual STREQUAL expected)
+            message(FATAL_ERROR "Unexpected pinned renderer source: ${file}")
+        endif()
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${common_dir}/${file}")
+    endforeach()
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    set(out "${CMAKE_CURRENT_BINARY_DIR}/native-renderer")
+    file(MAKE_DIRECTORY "${out}")
+    set(script "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/select-renderer.py")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${script}" "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/renderer.patch")
+    execute_process(COMMAND "${Python3_EXECUTABLE}" "${script}" "${common_dir}/jinja" "${out}" COMMAND_ERROR_IS_FATAL ANY)
+    # All users of the inline value types must see the same definition. MSVC's
+    # quoted-include aliases redirect exactly the two spellings used at this pin.
+    # The independent reference target uses the original definition.
+    if(TARGET native-chat)
+        file(CONFIGURE OUTPUT "${out}/numeric-include.h" CONTENT
+            "#pragma include_alias(\"jinja/string.h\", \"local-chat-string.h\")\n#pragma include_alias(\"value.h\", \"local-chat-value.h\")\n#pragma include_alias(\"jinja/value.h\", \"local-chat-value.h\")\n")
+        target_compile_options(native-chat PUBLIC "/FI${out}/numeric-include.h")
+        target_include_directories(native-chat PUBLIC "${out}" "${CMAKE_CURRENT_FUNCTION_LIST_DIR}")
+    endif()
+    target_sources(${target} PRIVATE "${common_dir}/jinja/lexer.cpp" "${common_dir}/jinja/parser.cpp"
+        "${common_dir}/jinja/caps.cpp" "${common_dir}/json.cpp" "${common_dir}/unicode.cpp"
+        "${out}/native-string.cpp" "${out}/native-runtime.cpp" "${out}/native-value.cpp")
+    target_include_directories(${target} BEFORE PRIVATE "${common_dir}" "${CMAKE_CURRENT_FUNCTION_LIST_DIR}")
+endfunction()

@@ -1,0 +1,1179 @@
+--- string.h
++++ local-chat-string.h
+@@ -5,7 +5,7 @@
+ #include <string>
+ #include <vector>
+ 
+-#include "utils.h"
++#include "jinja/utils.h"
+ 
+ namespace jinja {
+ 
+@@ -26,7 +26,11 @@
+ 
+ struct string_part {
+     uint32_t mark = 0;
++    bool continuation = false; // within one native logical part
+     std::string val;
++    string_part() = default;
++    string_part(uint32_t mark, std::string val, bool continued = false)
++        : mark(mark), continuation(continued), val(std::move(val)) {}
+ 
+     bool is_input() const { return mark != 0; }
+     bool is_uppercase() const;
+--- value.h
++++ local-chat-value.h
+@@ -1,7 +1,8 @@
++#include "marked-text.h"
+ #pragma once
+ 
+-#include "string.h"
+-#include "utils.h"
++#include "jinja/string.h"
++#include "jinja/utils.h"
+ 
+ #include <algorithm>
+ #include <cmath>
+@@ -172,7 +173,8 @@
+     virtual bool operator!=(const value_t & other) const { return nonequal(other); }
+ 
+     // Note: only for debugging purposes
+-    virtual std::string as_repr() const { return as_string().str(); }
++    virtual string marked_repr() const { return as_string(); }
++    std::string as_repr() const { return marked_repr().str(); }
+ 
+ private:
+     [[noreturn]] void throw_type_error(const char* expected) const {
+@@ -195,14 +197,15 @@
+ 
+ const func_builtins & global_builtins();
+ // returns nullptr if input has no built-in named `name`
+-value find_builtin_func(context & ctx, const std::string & name, value & input);
++value find_builtin_func(context & ctx, const string & name, value & input);
+ // returns value_undefined(name) if not found and undef_on_missing is set, throws otherwise
+-value try_builtin_func(context & ctx, const std::string & name, value & input, bool undef_on_missing = false);
++value try_builtin_func(context & ctx, const string & name, value & input, bool undef_on_missing = false);
+ value apply_filter_by_name(context & ctx, std::string filter_id, value input, const func_args & args);
+ 
+ std::string value_to_json(const value & val, int indent = -1, const std::string_view item_sep = ", ", const std::string_view key_sep = ": ", bool sort_keys = false);
+ 
+ // Note: only used for debugging purposes
++string marked_value_repr(const value & val);
+ std::string value_to_string_repr(const value & val);
+ 
+ struct not_implemented_exception : public std::runtime_error {
+@@ -310,7 +313,8 @@
+     virtual bool is_hashable() const override { return true; }
+     virtual hasher unique_hash() const noexcept override {
+         if (static_cast<double>(val_int) == val_flt) {
+-            return value_int_t(val_int).unique_hash();
++            const double canonical = static_cast<double>(val_int);
++        return hasher(typeid(value_int_t)).update(&val_int, sizeof(val_int)).update(&canonical, sizeof(canonical));
+         } else {
+             return hasher(typeid(*this))
+                 .update(&val_int, sizeof(val_int))
+@@ -337,16 +341,21 @@
+     value_string_t(string && v) : value_t(kind_id), val_str(std::move(v)) {}
+     virtual std::string type() const override { return "String"; }
+     virtual string as_string() const override { return val_str; }
+-    virtual std::string as_repr() const override {
+-        std::ostringstream ss;
++    virtual string marked_repr() const override {
++        local_chat::detail::marked::Writer writer;
++        auto &ss = writer.stream;
+         for (const auto & part : val_str.parts) {
+             if (part.is_input()) {
+-                ss << "INPUT(" << part.mark << "): " << part.val << "\n";
++                ss << "INPUT(" << part.mark << "): ";
+             } else {
+-                ss << "TMPL:  " << part.val << "\n";
++                ss << "TMPL:  ";
+             }
+-        }
+-        return ss.str();
++            writer.flush();
++            local_chat::detail::marked::append(writer.text, part.mark, part.val);
++            ss << "\n";
++        }
++        writer.flush();
++        return std::move(writer.text);
+     }
+     virtual bool as_bool() const override {
+         return !val_str.empty();
+@@ -388,7 +397,8 @@
+     virtual bool is_numeric() const override { return true; }
+     virtual bool is_hashable() const override { return true; }
+     virtual hasher unique_hash() const noexcept override {
+-        return value_int_t(val_int).unique_hash();
++        const double canonical = static_cast<double>(val_int);
++        return hasher(typeid(value_int_t)).update(&val_int, sizeof(val_int)).update(&canonical, sizeof(canonical));
+     }
+ protected:
+     virtual bool equivalent(const value_t & other) const override {
+@@ -446,18 +456,20 @@
+     virtual const std::vector<value> & as_array() const override { return val_arr; }
+     virtual string as_string() const override {
+         const bool immutable = is_immutable();
+-        std::ostringstream ss;
++        local_chat::detail::marked::Writer writer;
++        auto &ss = writer.stream;
+         ss << (immutable ? "(" : "[");
+         for (size_t i = 0; i < val_arr.size(); i++) {
+             if (i > 0) ss << ", ";
+             value val = val_arr.at(i);
+-            ss << value_to_string_repr(val);
++            writer.write(marked_value_repr(val));
+         }
+         if (immutable && val_arr.size() == 1) {
+             ss << ",";
+         }
+         ss << (immutable ? ")" : "]");
+-        return ss.str();
++        writer.flush();
++        return std::move(writer.text);
+     }
+     virtual bool as_bool() const override {
+         return !val_arr.empty();
+@@ -565,15 +577,19 @@
+     virtual bool is_immutable() const override { return false; }
+     virtual const std::vector<std::pair<value, value>> & as_ordered_object() const override { return val_obj; }
+     virtual string as_string() const override {
+-        std::ostringstream ss;
++        local_chat::detail::marked::Writer writer;
++        auto &ss = writer.stream;
+         ss << "{";
+         for (size_t i = 0; i < val_obj.size(); i++) {
+             if (i > 0) ss << ", ";
+             auto & [key, val] = val_obj.at(i);
+-            ss << value_to_string_repr(key) << ": " << value_to_string_repr(val);
++            writer.write(marked_value_repr(key));
++            ss << ": ";
++            writer.write(marked_value_repr(val));
+         }
+         ss << "}";
+-        return ss.str();
++        writer.flush();
++        return std::move(writer.text);
+     }
+     virtual bool as_bool() const override {
+         return !val_obj.empty();
+@@ -659,7 +675,7 @@
+     virtual bool is_none() const override { return true; }
+     virtual bool as_bool() const override { return false; }
+     virtual string as_string() const override { return string(type()); }
+-    virtual std::string as_repr() const override { return type(); }
++    virtual string marked_repr() const override { return type(); }
+     virtual const func_builtins & get_builtins() const override;
+     virtual bool is_hashable() const override { return true; }
+     virtual hasher unique_hash() const noexcept override {
+@@ -674,12 +690,19 @@
+ 
+ struct value_undefined_t : public value_t {
+     static constexpr auto kind_id = value_kind::UNDEFINED;
+-    std::string hint; // for debugging, to indicate where undefined came from
++    string hint; // for debugging, to indicate where undefined came from
+     value_undefined_t(const std::string & h = "") : value_t(kind_id), hint(h) {}
+-    virtual std::string type() const override { return hint.empty() ? "Undefined" : "Undefined (hint: '" + hint + "')"; }
++    value_undefined_t(const string &h) : value_t(kind_id), hint(h) {}
++    virtual std::string type() const override { return marked_repr().str(); }
+     virtual bool is_undefined() const override { return true; }
+     virtual bool as_bool() const override { return false; }
+-    virtual std::string as_repr() const override { return type(); }
++    virtual string marked_repr() const override {
++        if (hint.empty()) return string("Undefined");
++        string text("Undefined (hint: '");
++        local_chat::detail::marked::append(text, hint);
++        local_chat::detail::marked::append(text, 0, "')");
++        return text;
++    }
+     virtual const func_builtins & get_builtins() const override;
+     virtual hasher unique_hash() const noexcept override {
+         return hasher(typeid(*this));
+@@ -754,17 +777,17 @@
+ struct value_func_t : public value_t {
+     static constexpr auto kind_id = value_kind::FUNCTION;
+     func_handler val_func;
+-    std::string name;
++    string name;
+     value arg0; // bound "this" argument, if any
+     value_func_t(const std::string & name, const func_handler & func) : value_t(kind_id), name(name) {
+         val_func = func;
+     }
+-    value_func_t(const std::string & name, const func_handler & func, const value & arg_this) : value_t(kind_id), name(name), arg0(arg_this) {
++    value_func_t(const string & name, const func_handler & func, const value & arg_this) : value_t(kind_id), name(name), arg0(arg_this) {
+         val_func = func;
+     }
+     virtual value invoke(const func_args & args) const override {
+         func_args new_args(args); // copy
+-        new_args.func_name = name;
++        new_args.func_name = name.str();
+         if (arg0) {
+             new_args.push_front(arg0);
+         }
+@@ -772,7 +795,14 @@
+     }
+     virtual std::string type() const override { return "Function"; }
+     virtual bool as_bool() const override { return true; } // like python, a function is truthy
+-    virtual std::string as_repr() const override { return type() + "<" + name + ">(" + (arg0 ? arg0->as_repr() : "") + ")"; }
++    virtual string marked_repr() const override {
++        string text(type() + "<");
++        local_chat::detail::marked::append(text, name);
++        local_chat::detail::marked::append(text, 0, ">(");
++        if (arg0) local_chat::detail::marked::append(text, arg0->marked_repr());
++        local_chat::detail::marked::append(text, 0, ")");
++        return text;
++    }
+     virtual const func_builtins & get_builtins() const override;
+     virtual bool is_hashable() const override { return false; }
+     virtual hasher unique_hash() const noexcept override {
+@@ -799,23 +829,23 @@
+ // special value for kwarg
+ struct value_kwarg_t : public value_t {
+     static constexpr auto kind_id = value_kind::KEYWORD;
+-    std::string key;
++    string key;
+     value val;
+-    value_kwarg_t(const std::string & k, const value & v) : value_t(kind_id), key(k), val(v) {}
++    value_kwarg_t(string k, const value & v) : value_t(kind_id), key(std::move(k)), val(v) {}
+     virtual std::string type() const override { return "KwArg"; }
+-    virtual std::string as_repr() const override { return type(); }
++    virtual string marked_repr() const override { return type(); }
+     virtual bool is_hashable() const override { return true; }
+     virtual hasher unique_hash() const noexcept override {
+         const auto type_hash = typeid(*this).hash_code();
+         auto hash = val->unique_hash();
+-        hash.update(&type_hash, sizeof(type_hash))
+-            .update(key.data(), key.size());
++        hash.update(&type_hash, sizeof(type_hash));
++        key.hash_update(hash);
+         return hash;
+     }
+ protected:
+     virtual bool equivalent(const value_t & other) const override {
+         const value_kwarg_t & other_val = static_cast<const value_kwarg_t &>(other);
+-        return kind == other.kind && key == other_val.key && val == other_val.val;
++        return kind == other.kind && key.equals(other_val.key) && val == other_val.val;
+     }
+ };
+ using value_kwarg = std::shared_ptr<value_kwarg_t>;
+--- runtime.cpp
++++ native-runtime.cpp
+@@ -1,7 +1,9 @@
+-#include "lexer.h"
+-#include "runtime.h"
+-#include "value.h"
+-#include "utils.h"
++#include "marked-text.h"
++namespace marked = local_chat::detail::marked;
++#include "jinja/lexer.h"
++#include "jinja/runtime.h"
++#include "jinja/value.h"
++#include "jinja/utils.h"
+ 
+ #include <exception>
+ #include <string>
+@@ -53,6 +55,7 @@
+ 
+ // execute with error handling
+ value statement::execute(context & ctx) const {
++    local_chat::detail::RenderScope::checkpoint();
+     std::exception_ptr pending;
+     std::string message;
+     try {
+@@ -303,6 +306,11 @@
+         if (repeat <= 0) {
+             return res;
+         }
++        
++        if (str.empty()) return res;
++        if (static_cast<uint64_t>(repeat) > local_chat::detail::render_byte_limit / str.length()) {
++            throw std::length_error("Chat template repetition exceeds output limit");
++        }
+         for (int64_t i = 0; i < repeat; ++i) {
+             res->val_str.append(str);
+         }
+@@ -387,7 +395,10 @@
+                 if (!is_val<value_string>(pair.first)) {
+                     throw std::runtime_error("Keyword argument key must be a string, got " + pair.first->type());
+                 }
+-                args.push_back(mk_val<value_kwarg>(pair.first->as_string().str(), pair.second));
++                // The native spread materializes a keyword as one logical string.
++                jinja::string key;
++                marked::append(key, cast_val<value_string>(pair.first)->val_str);
++                args.push_back(mk_val<value_kwarg>(std::move(key), pair.second));
+             }
+         } else {
+             if (!is_val<value_array>(val)) {
+@@ -567,9 +578,10 @@
+         const auto * str_val = cast_val<value_string>(str_owner);
+         std::vector<value> chars;
+         chars.reserve(str_val->val_str.length());
+-        for (size_t i = 0; i < str_val->val_str.length(); ++i) {
+-            if (auto byte = str_val->val_str.byte_at(i)) {
+-                chars.push_back(mk_val<value_string>(std::string(1, *byte)));
++        for (const auto &part : str_val->val_str.parts) {
++            for (char c : part.val) {
++                local_chat::detail::RenderScope::checkpoint();
++                chars.push_back(mk_val<value_string>(jinja::string(std::string(1, c), part.mark)));
+             }
+         }
+         iterable_val = mk_val<value_array>(std::move(chars));
+@@ -869,7 +881,7 @@
+     func_args args(call_ctx);
+     exec_call_args(ctx, call_expr->args, args);
+ 
+-    JJ_DEBUG("Calling macro '%s' with %zu arguments", callee_func->name.c_str(), args.count());
++    JJ_DEBUG("Calling macro '%s' with %zu arguments", callee_func->name.str().c_str(), args.count());
+     return callee_func->invoke(args);
+ }
+ 
+@@ -911,7 +923,7 @@
+                      start_val->as_repr().c_str(),
+                      stop_val->as_repr().c_str(),
+                      step_val->as_repr().c_str());
+-            auto slice_func = try_builtin_func(ctx, "slice", object);
++            auto slice_func = try_builtin_func(ctx, string("slice"), object);
+             func_args args(ctx);
+             args.push_back(start_val);
+             args.push_back(stop_val);
+@@ -964,7 +976,7 @@
+     } else if (is_val<value_object>(object)) {
+         val = object->find(property);
+         if (!val || is_val<value_undefined>(val)) {
+-            val = try_builtin_func(ctx, property->as_string().str(), object, true);
++            val = try_builtin_func(ctx, property->as_string(), object, true);
+         }
+         JJ_DEBUG("Accessed property '%s' value, got type: %s", property->as_string().str().c_str(), val->type().c_str());
+ 
+@@ -996,16 +1008,13 @@
+                         : -1;
+                 }
+                 if (index >= 0 && static_cast<uint64_t>(index) < len) {
+-                    const auto byte = str->val_str.byte_at(static_cast<size_t>(index));
+-                    if (byte) {
+-                        val = mk_val<value_string>(std::string(1, *byte));
+-                    }
++                    val = mk_val<value_string>(marked::Cursor(str->val_str).range(index, 1));
+                 }
+             }
+ 
+         } else if (is_val<value_string>(property)) {
+-            auto key = property->as_string().str();
+-            JJ_DEBUG("Accessing %s built-in '%s'", is_val<value_array>(object) ? "array" : "string", key.c_str());
++            auto key = property->as_string();
++            JJ_DEBUG("Accessing %s built-in '%s'", is_val<value_array>(object) ? "array" : "string", key.str().c_str());
+             val = try_builtin_func(ctx, key, object, true);
+ 
+         }
+@@ -1013,7 +1022,7 @@
+         if (!is_val<value_string>(property)) {
+             throw std::runtime_error("Cannot access property with non-string: got " + property->type());
+         }
+-        auto key = property->as_string().str();
++        auto key = property->as_string();
+         val = try_builtin_func(ctx, key, object, true);
+     }
+ 
+@@ -1044,7 +1053,7 @@
+         throw std::runtime_error("Callee is not a function: got " + callee_val->type());
+     }
+     auto * callee_func = cast_val<value_func>(callee_val);
+-    JJ_DEBUG("Calling function '%s' with %zu arguments", callee_func->name.c_str(), args.count());
++    JJ_DEBUG("Calling function '%s' with %zu arguments", callee_func->name.str().c_str(), args.count());
+     return callee_func->invoke(args);
+ }
+ 
+--- value.cpp
++++ native-value.cpp
+@@ -1,6 +1,8 @@
+-#include "runtime.h"
++#include "marked-text.h"
++namespace marked = local_chat::detail::marked;
++#include "jinja/runtime.h"
+ #include "unicode.h"
+-#include "value.h"
++#include "jinja/value.h"
+ 
+ // for converting from JSON to jinja values
+ #include "json.h"
+@@ -28,7 +30,7 @@
+     for (const auto & arg : args) {
+         if (is_val<value_kwarg>(arg)) {
+             auto * kwarg = cast_val<value_kwarg>(arg);
+-            if (kwarg->key == key) {
++            if (kwarg->key.equals(key)) {
+                 return kwarg->val;
+             }
+         }
+@@ -76,8 +78,9 @@
+     for (const auto & arg : args) {
+         if (is_val<value_kwarg>(arg)) {
+             auto * kwarg = cast_val<value_kwarg>(arg);
+-            if (std::find(names.begin(), names.end(), kwarg->key) == names.end()) {
+-                throw raised_exception("Function '" + func_name + "' got an unexpected keyword argument '" + kwarg->key + "'");
++            const auto name = kwarg->key.str();
++            if (std::find(names.begin(), names.end(), name) == names.end()) {
++                throw raised_exception("Function '" + func_name + "' got an unexpected keyword argument '" + name + "'");
+             }
+         }
+     }
+@@ -86,9 +89,8 @@
+ /**
+  * Function that mimics Python's array slicing.
+  */
+-template<typename T>
+-static T slice(const T & array, int64_t start, int64_t stop, int64_t step = 1) {
+-    int64_t len = static_cast<int64_t>(array.size());
++template<typename F>
++static void visit_slice(int64_t len, int64_t start, int64_t stop, int64_t step, F visit) {
+     int64_t direction = (step > 0) ? 1 : ((step < 0) ? -1 : 0);
+     int64_t start_val = 0;
+     int64_t stop_val = 0;
+@@ -121,15 +123,24 @@
+             stop_val = std::min(stop_val, len - 1);
+         }
+     }
++    if (direction == 0) {
++        return;
++    }
++    for (int64_t i = start_val; direction > 0 ? i < stop_val : i > stop_val;) {
++        if (i >= 0 && i < len) {
++            visit(static_cast<size_t>(i));
++        }
++        if ((step > 0 && i > INT64_MAX - step) || (step < 0 && i < INT64_MIN - step)) break;
++        i += step;
++    }
++}
++template<typename T>
++static T slice(const T &array, int64_t start, int64_t stop, int64_t step = 1) {
+     T result;
+-    if (direction == 0) {
+-        return result;
+-    }
+-    for (int64_t i = start_val; direction * i < direction * stop_val; i += step) {
+-        if (i >= 0 && i < len) {
+-            result.push_back(array[static_cast<size_t>(i)]);
+-        }
+-    }
++    visit_slice(array.size(), start, stop, step, [&](size_t i) {
++        local_chat::detail::RenderScope::checkpoint(sizeof(typename T::value_type));
++        result.push_back(array[i]);
++    });
+     return result;
+ }
+ 
+@@ -204,9 +215,11 @@
+     append_u16(0xDC00 + (codepoint & 0x3FF));
+ }
+ 
+-static std::string json_ensure_ascii_preserving_format(const std::string & json_str) {
+-    std::string output;
+-    output.reserve(json_str.size());
++static jinja::string json_ensure_ascii_preserving_format(const jinja::string &source) {
++    const auto json_str = source.str();
++    jinja::string output;
++    marked::Cursor cursor(source);
++    size_t unchanged = 0;
+ 
+     bool in_string = false;
+     bool escaped = false;
+@@ -214,7 +227,6 @@
+     for (size_t pos = 0; pos < json_str.size();) {
+         const char ch = json_str[pos];
+         if (!in_string) {
+-            output.push_back(ch);
+             if (ch == '"') {
+                 in_string = true;
+             }
+@@ -223,21 +235,18 @@
+         }
+ 
+         if (escaped) {
+-            output.push_back(ch);
+             escaped = false;
+             ++pos;
+             continue;
+         }
+ 
+         if (ch == '\\') {
+-            output.push_back(ch);
+             escaped = true;
+             ++pos;
+             continue;
+         }
+ 
+         if (ch == '"') {
+-            output.push_back(ch);
+             in_string = false;
+             ++pos;
+             continue;
+@@ -245,26 +254,31 @@
+ 
+         const unsigned char uch = static_cast<unsigned char>(ch);
+         if (uch < 0x80) {
+-            output.push_back(ch);
+             ++pos;
+             continue;
+         }
+ 
+         auto parsed = common_parse_utf8_codepoint(json_str, pos);
+-        if (parsed.status != utf8_parse_result::SUCCESS) {
+-            output += "\\ufffd";
+-            ++pos;
+-            continue;
+-        }
+-
+-        append_codepoint_as_ascii_json_escape(output, parsed.codepoint);
+-        pos += parsed.bytes_consumed;
+-    }
+-
++        cursor.copy(output, unchanged, pos - unchanged);
++        const bool valid = parsed.status == utf8_parse_result::SUCCESS;
++        const size_t consumed = valid ? parsed.bytes_consumed : 1;
++        const auto scalar = cursor.range(pos, consumed);
++        uint32_t mark = 0;
++        for (const auto &part : scalar.parts) mark |= part.mark;
++        std::string escaped_scalar;
++        append_codepoint_as_ascii_json_escape(escaped_scalar, valid ? parsed.codepoint : 0xfffd);
++        marked::append(output, mark, escaped_scalar);
++        pos += consumed;
++        unchanged = pos;
++    }
++
++    cursor.copy(output, unchanged, json_str.size() - unchanged);
+     return output;
+ }
+ 
+ static std::string float_repr(double val);
++
++static jinja::string marked_json(const value &val, int indent, const jinja::string &item_sep, const jinja::string &key_sep, bool sort_keys);
+ 
+ static value tojson(const func_args & args) {
+     args.ensure_count(1, 5);
+@@ -284,13 +298,11 @@
+     const bool sort_keys = val_sort->as_bool(); // undefined == false
+     const bool ensure_ascii = val_ascii->as_bool(); // undefined == false
+     auto separators = (is_val<value_array>(val_separators) ? val_separators : mk_val<value_array>())->as_array();
+-    std::string item_sep = separators.size() > 0 ? separators[0]->as_string().str() : (indent < 0 ? ", " : ",");
+-    std::string key_sep = separators.size() > 1 ? separators[1]->as_string().str() : ": ";
+-    std::string json_str = value_to_json(args.get_pos(0), indent, item_sep, key_sep, sort_keys);
+-    if (ensure_ascii) {
+-        json_str = json_ensure_ascii_preserving_format(json_str);
+-    }
+-    return mk_val<value_string>(json_str);
++    const auto item_sep = separators.size() > 0 ? separators[0]->as_string() : jinja::string(indent < 0 ? ", " : ",");
++    const auto key_sep = separators.size() > 1 ? separators[1]->as_string() : jinja::string(": ");
++    auto encoded = marked_json(args.get_pos(0), indent, item_sep, key_sep, sort_keys);
++    if (ensure_ascii) encoded = json_ensure_ascii_preserving_format(encoded);
++    return mk_val<value_string>(std::move(encoded));
+ }
+ 
+ static value & get_attribute(const value & val, const value & attr, value & default_val) {
+@@ -404,14 +416,61 @@
+     for (const auto & arg : args.get_args()) {
+         if (is_val<value_kwarg>(arg)) {
+             auto kwarg = cast_val<value_kwarg>(arg);
+-            JJ_DEBUG("namespace/dict: adding key '%s'", kwarg->key.c_str());
+-            out->insert(kwarg->key, kwarg->val);
++            JJ_DEBUG("namespace/dict: adding key '%s'", kwarg->key.str().c_str());
++            out->insert(mk_val<value_string>(kwarg->key), kwarg->val);
+         } else if (!iter_first) {
+             throw raised_exception("namespace/dict() arguments must be kwargs, dict and/or iterable of tuples, not " + arg->type());
+         }
+         iter_first = false;
+     }
+     return out;
++}
++
++static value strftime_now(const func_args &args) {
++    args.ensure_vals<value_string>();
++    const auto &source = cast_val<value_string>(args.get_pos(0))->val_str;
++    const auto flat = source.str();
++    const std::string_view format(flat.c_str()); // strftime consumes a C string
++    const auto time = std::localtime(&args.ctx.current_time);
++    char native[100];
++    const auto size = time ? std::strftime(native, sizeof(native), flat.c_str(), time) : 0;
++    if (!size) throw raised_exception("strftime_now: failed to format time");
++    if (std::none_of(source.parts.begin(), source.parts.end(), [](const auto &p) { return p.is_input(); }))
++        return mk_val<value_string>(std::string(native, size));
++
++    // Copy ordinary format bytes with their marks. Let the same CRT interpret
++    // conversions, including modifiers split across two input origins.
++    jinja::string result;
++    marked::Cursor cursor(source);
++    for (size_t i = 0; i < format.size();) {
++        local_chat::detail::RenderScope::checkpoint();
++        if (format[i] != '%') {
++            auto next = format.find('%', i);
++            if (next == format.npos) next = format.size();
++            cursor.copy(result, i, next - i);
++            i = next;
++            continue;
++        }
++        size_t end = i + 1;
++        while (end < format.size() && (format[end] == '#' || format[end] == 'E' || format[end] == 'O')) ++end;
++        if (end == format.size()) throw raised_exception("strftime_now: incomplete conversion");
++        if (format[end] == '%') {
++            uint32_t mark = 0;
++            for (const auto &part : cursor.range(i, end + 1 - i).parts) mark |= part.mark;
++            marked::append(result, mark, "%");
++        } else {
++            // The sentinel distinguishes an empty expansion from a CRT error.
++            auto directive = "!" + std::string(format.substr(i, end + 1 - i));
++            char field[sizeof(native) + 1];
++            const auto n = std::strftime(field, sizeof(field), directive.c_str(), time);
++            if (!n) throw raised_exception("strftime_now: failed to format conversion");
++            marked::append(result, 0, std::string_view(field + 1, n - 1));
++        }
++        i = end + 1;
++    }
++    if (result.str() != std::string_view(native, size))
++        throw raised_exception("strftime_now: could not map native format to input text");
++    return mk_val<value_string>(std::move(result));
+ }
+ 
+ const func_builtins & global_builtins() {
+@@ -428,18 +487,7 @@
+             cast_val<value_object>(out)->has_builtins = false;
+             return out;
+         }},
+-        {"strftime_now", [](const func_args & args) -> value {
+-            args.ensure_vals<value_string>();
+-            std::string format = args.get_pos(0)->as_string().str();
+-            // get current time
+-            // TODO: make sure this is the same behavior as Python's strftime
+-            char buf[100];
+-            if (std::strftime(buf, sizeof(buf), format.c_str(), std::localtime(&args.ctx.current_time))) {
+-                return mk_val<value_string>(std::string(buf));
+-            } else {
+-                throw raised_exception("strftime_now: failed to format time");
+-            }
+-        }},
++        {"strftime_now", strftime_now},
+         {"range", [](const func_args & args) -> value {
+             args.ensure_count(1, 3);
+             args.ensure_vals<value_int, value_int, value_int>(true, false, false);
+@@ -467,13 +515,18 @@
+             if (step == 0) {
+                 throw raised_exception("range() step argument must not be zero");
+             }
+-            if (step > 0) {
+-                for (int64_t i = start; i < stop; i += step) {
+-                    out->push_back(mk_val<value_int>(i));
+-                }
+-            } else {
+-                for (int64_t i = start; i > stop; i += step) {
+-                    out->push_back(mk_val<value_int>(i));
++
++            if ((step > 0 && start < stop) || (step < 0 && start > stop)) {
++                const uint64_t distance = step > 0 ? uint64_t(stop) - uint64_t(start)
++                                                   : uint64_t(start) - uint64_t(stop);
++                const uint64_t stride = step > 0 ? uint64_t(step) : 0 - uint64_t(step);
++                const uint64_t count = 1 + (distance - 1) / stride;
++                if (count > (1u << 20)) throw std::length_error("Chat template range exceeds item limit");
++                int64_t value = start;
++                for (uint64_t n = 0; n < count; ++n) {
++                    local_chat::detail::RenderScope::checkpoint(sizeof(value_int_t));
++                    out->push_back(mk_val<value_int>(value));
++                    if (n + 1 < count) value += step;
+                 }
+             }
+             return out;
+@@ -616,7 +669,8 @@
+     return builtins;
+ }
+ 
+-value find_builtin_func(context & ctx, const std::string & name, value & input) {
++value find_builtin_func(context & ctx, const string & key, value & input) {
++    const auto name = key.str();
+     JJ_DEBUG("Trying built-in function '%s' for type %s", name.c_str(), input->type().c_str());
+     if (ctx.is_get_stats) {
+         value_t::stats_t::mark_used(input);
+@@ -626,12 +680,12 @@
+     auto it = builtins.find(name);
+     if (it != builtins.end()) {
+         JJ_DEBUG("Binding built-in '%s'", name.c_str());
+-        return mk_val<value_func>(name, it->second, input);
++        return mk_val<value_func>(key, it->second, input);
+     }
+     return nullptr;
+ }
+ 
+-value try_builtin_func(context & ctx, const std::string & name, value & input, bool undef_on_missing) {
++value try_builtin_func(context & ctx, const string & name, value & input, bool undef_on_missing) {
+     value func = find_builtin_func(ctx, name, input);
+     if (func) {
+         return func;
+@@ -639,7 +693,7 @@
+     if (undef_on_missing) {
+         return mk_val<value_undefined>(name);
+     }
+-    throw std::runtime_error("Unknown (built-in) filter '" + name + "' for type " + input->type());
++    throw std::runtime_error("Unknown (built-in) filter '" + name.str() + "' for type " + input->type());
+ }
+ 
+ value apply_filter_by_name(context & ctx, std::string filter_id, value input, const func_args & args) {
+@@ -828,17 +882,16 @@
+             }
+             int64_t maxsplit = (args.count() > 2) ? args.get_pos(2)->as_int() : -1;
+             auto result = mk_val<value_array>();
+-            size_t pos = 0;
+-            std::string token;
+-            while ((pos = str.find(delim)) != std::string::npos && maxsplit != 0) {
+-                token = str.substr(0, pos);
+-                result->push_back(mk_val<value_string>(token));
+-                str.erase(0, pos + delim.length());
+-                --maxsplit;
+-            }
+-            auto res = mk_val<value_string>(str);
+-            res->val_str.mark_input_based_on(cast_val<value_string>(args.get_pos(0))->val_str);
+-            result->push_back(std::move(res));
++            marked::Cursor cursor(cast_val<value_string>(val_input)->val_str);
++            size_t begin = 0;
++            while (maxsplit != 0) {
++                const auto pos = str.find(delim, begin);
++                if (pos == str.npos) break;
++                result->push_back(mk_val<value_string>(cursor.range(begin, pos - begin)));
++                begin = pos + delim.size();
++                if (maxsplit > 0) --maxsplit;
++            }
++            result->push_back(mk_val<value_string>(cursor.range(begin, str.size() - begin)));
+             return result;
+         }},
+         {"rsplit", [](const func_args & args) -> value {
+@@ -855,50 +908,26 @@
+             }
+             int64_t maxsplit = (args.count() > 2) ? args.get_pos(2)->as_int() : -1;
+             auto result = mk_val<value_array>();
+-            size_t pos = 0;
+-            std::string token;
+-            while ((pos = str.rfind(delim)) != std::string::npos && maxsplit != 0) {
+-                token = str.substr(pos + delim.length());
+-                result->push_back(mk_val<value_string>(token));
+-                str.erase(pos);
+-                --maxsplit;
+-            }
+-            auto res = mk_val<value_string>(str);
+-            res->val_str.mark_input_based_on(cast_val<value_string>(args.get_pos(0))->val_str);
+-            result->push_back(std::move(res));
++            marked::Cursor cursor(cast_val<value_string>(val_input)->val_str);
++            size_t begin = str.size();
++            while (maxsplit != 0) {
++                const auto pos = begin < delim.size() ? str.npos : str.rfind(delim, begin - delim.size());
++                if (pos == str.npos) break;
++                const auto after = pos + delim.size();
++                result->push_back(mk_val<value_string>(cursor.range(after, begin - after)));
++                begin = pos;
++                if (maxsplit > 0) --maxsplit;
++            }
++            result->push_back(mk_val<value_string>(cursor.range(0, begin)));
+             result->reverse();
+             return result;
+         }},
+         {"replace", [](const func_args & args) -> value {
+             args.ensure_vals<value_string, value_string, value_string, value_int>(true, true, true, false);
+-            std::string str = args.get_pos(0)->as_string().str();
+-            std::string old_str = args.get_pos(1)->as_string().str();
+-            std::string new_str = args.get_pos(2)->as_string().str();
+-            int64_t count = args.count() > 3 ? args.get_pos(3)->as_int() : -1;
+-            if (count > 0) {
+-                throw not_implemented_exception("String replace with count argument not implemented");
+-            }
+-            if (count != 0 && old_str != new_str) {
+-                size_t pos = 0;
+-                if (old_str.empty()) {
+-                    std::string new_res;
+-                    new_res.reserve(str.length() + new_str.length() * (str.length() + 1));
+-                    new_res += new_str;
+-                    for (const char c : str) {
+-                        new_res.push_back(c);
+-                        new_res += new_str;
+-                    }
+-                    str = new_res;
+-                } else {
+-                    while ((pos = str.find(old_str, pos)) != std::string::npos) {
+-                        str.replace(pos, old_str.length(), new_str);
+-                        pos += new_str.length();
+-                    }
+-                }
+-            }
+-            auto res = mk_val<value_string>(str);
+-            res->val_str.mark_input_based_on(cast_val<value_string>(args.get_pos(0))->val_str);
+-            return res;
++            const auto count = args.count() > 3 ? args.get_pos(3)->as_int() : -1;
++            if (count > 0) throw not_implemented_exception("String replace with count argument not implemented");
++            return mk_val<value_string>(marked::replace(cast_val<value_string>(args.get_pos(0))->val_str,
++                cast_val<value_string>(args.get_pos(1))->val_str, cast_val<value_string>(args.get_pos(2))->val_str, count));
+         }},
+         {"format", [](const func_args & args) -> value {
+             value val_input = args.get_pos(0);
+@@ -906,33 +935,27 @@
+                 throw raised_exception("format() first argument must be a string");
+             }
+             const jinja::string & fmt = val_input->as_string();
+-            const uint32_t fmt_mark = fmt.common_mark();
++            marked::Cursor literals(fmt);
+ 
+             const std::string str = fmt.str();
+             jinja::string result;
+-            std::string literal;
+-            auto flush_literal = [&]() {
+-                if (!literal.empty()) {
+-                    result.parts.push_back({fmt_mark, literal});
+-                    literal.clear();
+-                }
+-            };
+-
++            size_t literal_start = 0;
+             size_t arg_idx = 1; // positional args follow the format string
+             for (size_t i = 0; i < str.size(); ++i) {
+                 if (str[i] != '{') {
+-                    literal += str[i];
++                    // Literal bytes are copied together at the next placeholder.
+                     continue;
+                 }
+                 if (i + 1 >= str.size() || str[i + 1] != '}') {
+                     throw not_implemented_exception("format() only supports simple '{}' placeholders");
+                 }
++                result.append(literals.range(literal_start, i - literal_start));
+                 ++i;
+-                flush_literal();
++                literal_start = i + 1;
+                 const jinja::string arg_str = args.get_pos(arg_idx++)->as_string();
+                 result.parts.insert(result.parts.end(), arg_str.parts.begin(), arg_str.parts.end());
+             }
+-            flush_literal();
++            result.append(literals.range(literal_start, str.size() - literal_start));
+             return mk_val<value_string>(result);
+         }},
+         {"int", [](const func_args & args) -> value {
+@@ -1012,10 +1035,11 @@
+             }
+             auto input = args.get_pos(0);
+             // FIXME: byte-based slicing splits UTF-8 codepoints in multibyte strings
+-            auto sliced = slice(input->as_string().str(), start, stop, step);
+-            auto res = mk_val<value_string>(sliced);
+-            res->val_str.mark_input_based_on(input->as_string());
+-            return res;
++            const auto &source = cast_val<value_string>(input)->val_str;
++            marked::Cursor cursor(source);
++            jinja::string out;
++            visit_slice(source.length(), start, stop, step, [&](size_t i) { cursor.copy(out, i, 1); });
++            return mk_val<value_string>(std::move(out));
+         }},
+         {"safe", [](const func_args & args) -> value {
+             // no-op for now
+@@ -1034,35 +1058,41 @@
+             }
+             std::string indent;
+             if (is_val<value_int>(val_width)) {
+-                indent.assign(val_width->as_int(), ' ');
++                const auto width = static_cast<uint64_t>(val_width->as_int());
++                if (width > local_chat::detail::render_byte_limit) throw std::length_error("Chat indentation exceeds byte limit");
++                local_chat::detail::RenderScope::checkpoint(width);
++                indent.assign(static_cast<size_t>(width), ' ');
+             } else if (is_val<value_string>(val_width)) {
+                 indent = val_width->as_string().str();
+             } else {
+                 indent = "    ";
+             }
+-            std::string indented;
++            const auto &source = cast_val<value_string>(val_input)->val_str;
++            marked::Cursor lines(source);
++            const auto prefix = is_val<value_string>(val_width) ? val_width->as_string() : jinja::string(indent);
++            jinja::string indented;
++            size_t offset = 0;
+             std::string input = val_input->as_string().str();
+             std::istringstream iss = std::istringstream(input);
+             std::string line;
+             while (std::getline(iss, line)) {
+                 if (!indented.empty()) {
+-                    indented.push_back('\n');
++                    lines.copy(indented, offset - 1, 1);
+                 }
+                 if ((indented.empty() ? first : (!line.empty() || blank))) {
+-                    indented += indent;
+-                }
+-                indented += line;
++                    marked::append(indented, prefix);
++                }
++                lines.copy(indented, offset, line.size());
++                offset += line.size() + 1;
+             }
+             if (!input.empty() && input.back() == '\n') {
+-                indented.push_back('\n');
++                lines.copy(indented, input.size() - 1, 1);
+                 if (blank) {
+-                    indented += indent;
+-                }
+-            }
+-
+-            auto res = mk_val<value_string>(indented);
+-            res->val_str.mark_input_based_on(val_input->as_string());
+-            return res;
++                    marked::append(indented, prefix);
++                }
++            }
++
++            return mk_val<value_string>(std::move(indented));
+         }},
+         {"join", string_join_not_implemented},
+     };
+@@ -1196,8 +1226,8 @@
+             value attribute = args.get_kwarg_or_pos("attribute", 2);
+             value undef = mk_val<value_undefined>();
+             const auto & arr = args.get_pos(0)->as_array();
+-            const std::string delim = val_delim->is_undefined() ? "" : val_delim->as_string().str();
+-            std::string result;
++            const jinja::string delim = val_delim->is_undefined() ? jinja::string{} : val_delim->as_string();
++            jinja::string result;
+             for (size_t i = 0; i < arr.size(); ++i) {
+                 value val_arr = arr[i];
+                 if (!attribute->is_undefined()) {
+@@ -1206,9 +1236,9 @@
+                 if (!is_val<value_string>(val_arr) && !is_val<value_int>(val_arr) && !is_val<value_float>(val_arr)) {
+                     throw raised_exception("join() can only join arrays of strings or numerics");
+                 }
+-                result += val_arr->as_string().str();
++                marked::append(result, val_arr->as_string());
+                 if (i < arr.size() - 1) {
+-                    result += delim;
++                    marked::append(result, delim);
+                 }
+             }
+             return mk_val<value_string>(result);
+@@ -1787,7 +1817,14 @@
+ 
+ // recursively convert value to JSON string
+ // TODO: avoid circular references
+-static void value_to_json_internal(std::ostringstream & oss, const value & val, int curr_lvl, int indent, const std::string_view item_sep, const std::string_view key_sep, bool sort_keys) {
++static void value_to_json_internal(marked::Writer &writer, const value & val, int curr_lvl, int indent, const jinja::string &item_sep, const jinja::string &key_sep, bool sort_keys) {
++    
++    auto &oss = writer.stream;
++    const uint64_t whitespace = uint64_t(std::max(indent, 0)) * uint64_t(curr_lvl + 1);
++    if (whitespace > local_chat::detail::render_byte_limit) throw std::length_error("Chat JSON indentation limit");
++    local_chat::detail::RenderScope::checkpoint(whitespace + item_sep.length() + key_sep.length() + 32);
++    if (const auto *s = cast_val<value_string>(val))
++        local_chat::detail::RenderScope::checkpoint(s->val_str.length() * 6);
+     auto indent_str = [indent, curr_lvl]() -> std::string {
+         return (indent > 0) ? std::string(curr_lvl * indent, ' ') : "";
+     };
+@@ -1805,24 +1842,28 @@
+         oss << float_json(val->as_float());
+     } else if (is_val<value_string>(val)) {
+         oss << "\"";
+-        for (char c : val->as_string().str()) {
+-            switch (c) {
+-                case '"': oss << "\\\""; break;
+-                case '\\': oss << "\\\\"; break;
+-                case '\b': oss << "\\b"; break;
+-                case '\f': oss << "\\f"; break;
+-                case '\n': oss << "\\n"; break;
+-                case '\r': oss << "\\r"; break;
+-                case '\t': oss << "\\t"; break;
+-                default:
+-                    if (static_cast<unsigned char>(c) < 0x20) {
+-                        char buf[7];
+-                        snprintf(buf, sizeof(buf), "\\u%04x", static_cast<unsigned char>(c));
+-                        oss << buf;
+-                    } else {
+-                        oss << c;
+-                    }
+-            }
++        for (const auto &part : cast_val<value_string>(val)->val_str.parts) {
++            if (part.mark) writer.flush();
++            for (char c : part.val) {
++                switch (c) {
++                    case '"': oss << "\\\""; break;
++                    case '\\': oss << "\\\\"; break;
++                    case '\b': oss << "\\b"; break;
++                    case '\f': oss << "\\f"; break;
++                    case '\n': oss << "\\n"; break;
++                    case '\r': oss << "\\r"; break;
++                    case '\t': oss << "\\t"; break;
++                    default:
++                        if (static_cast<unsigned char>(c) < 0x20) {
++                            char buf[7];
++                            snprintf(buf, sizeof(buf), "\\u%04x", static_cast<unsigned char>(c));
++                            oss << buf;
++                        } else {
++                            oss << c;
++                        }
++                }
++            }
++            if (part.mark) writer.flush(part.mark);
+         }
+         oss << "\"";
+     } else if ((is_val<value_array>(val) || is_val<value_object>(val)) && curr_lvl >= JINJA_RECURSIVE_LIMIT) {
+@@ -1834,9 +1875,9 @@
+             oss << newline();
+             for (size_t i = 0; i < arr.size(); ++i) {
+                 oss << indent_str() << (indent > 0 ? std::string(indent, ' ') : "");
+-                value_to_json_internal(oss, arr[i], curr_lvl + 1, indent, item_sep, key_sep, sort_keys);
++                value_to_json_internal(writer, arr[i], curr_lvl + 1, indent, item_sep, key_sep, sort_keys);
+                 if (i < arr.size() - 1) {
+-                    oss << item_sep;
++                    writer.write(item_sep);
+                 }
+                 oss << newline();
+             }
+@@ -1845,26 +1886,29 @@
+         oss << "]";
+     } else if (is_val<value_object>(val)) {
+         const auto & obj = val->as_ordered_object(); // IMPORTANT: need to keep exact order
+-        std::vector<std::pair<std::string, value>> items;
++        struct Entry { std::string order; value key, item; };
++        std::vector<Entry> items;
+         items.reserve(obj.size());
+         for (const auto & pair : obj) {
+-            items.emplace_back(is_val<value_float>(pair.first) ? float_json(pair.first->as_float()) : pair.first->as_string().str(), pair.second);
++            value key = is_val<value_string>(pair.first) ? pair.first : mk_val<value_string>(
++                is_val<value_float>(pair.first) ? jinja::string(float_json(pair.first->as_float())) : pair.first->as_string());
++            items.push_back({sort_keys ? cast_val<value_string>(key)->val_str.str() : std::string{}, key, pair.second});
+         }
+         if (sort_keys) {
+             // same order as python json.dumps(sort_keys=True): utf-8 byte order is code point order
+-            std::stable_sort(items.begin(), items.end(), [](const auto & a, const auto & b) { return a.first < b.first; });
++            std::stable_sort(items.begin(), items.end(), [](const auto & a, const auto & b) { return a.order < b.order; });
+         }
+         oss << "{";
+         if (!items.empty()) {
+             oss << newline();
+             size_t i = 0;
+-            for (const auto & [key, item] : items) {
++            for (const auto & [order, key, item] : items) {
+                 oss << indent_str() << (indent > 0 ? std::string(indent, ' ') : "");
+-                value_to_json_internal(oss, mk_val<value_string>(key), curr_lvl + 1, indent, item_sep, key_sep, sort_keys);
+-                oss << key_sep;
+-                value_to_json_internal(oss, item, curr_lvl + 1, indent, item_sep, key_sep, sort_keys);
++                value_to_json_internal(writer, key, curr_lvl + 1, indent, item_sep, key_sep, sort_keys);
++                writer.write(key_sep);
++                value_to_json_internal(writer, item, curr_lvl + 1, indent, item_sep, key_sep, sort_keys);
+                 if (i < items.size() - 1) {
+-                    oss << item_sep;
++                    writer.write(item_sep);
+                 }
+                 oss << newline();
+                 ++i;
+@@ -1877,27 +1921,42 @@
+     }
+ }
+ 
+-std::string value_to_json(const value & val, int indent, const std::string_view item_sep, const std::string_view key_sep, bool sort_keys) {
+-    std::ostringstream oss;
+-    value_to_json_internal(oss, val, 0, indent, item_sep, key_sep, sort_keys);
+-    JJ_DEBUG("value_to_json: result=%s", oss.str().c_str());
+-    return oss.str();
++static jinja::string marked_json(const value &val, int indent, const jinja::string &item_sep, const jinja::string &key_sep, bool sort_keys) {
++    marked::Writer writer;
++    value_to_json_internal(writer, val, 0, indent, item_sep, key_sep, sort_keys);
++    writer.flush();
++    return std::move(writer.text);
++}
++
++std::string value_to_json(const value &val, int indent, std::string_view item_sep, std::string_view key_sep, bool sort_keys) {
++    return marked_json(val, indent, jinja::string(std::string(item_sep)), jinja::string(std::string(key_sep)), sort_keys).str();
+ }
+ 
+ // TODO: avoid circular references
+-std::string value_to_string_repr(const value & val) {
++jinja::string marked_value_repr(const value & val) {
++    local_chat::detail::RepresentationFrame frame;
+     if (is_val<value_string>(val)) {
+         const std::string val_str = val->as_string().str();
++        local_chat::detail::RenderScope::checkpoint(val_str.size());
+ 
+         if (val_str.find('\'') != std::string::npos) {
+-            return value_to_json(val);
++            return marked_json(val, -1, jinja::string(", "), jinja::string(": "), false);
+         } else {
+-            return "'" + val_str + "'";
++            jinja::string out("'");
++            marked::append(out, cast_val<value_string>(val)->val_str);
++            marked::append(out, 0, "'");
++            return out;
+         }
+     } else {
+-        return val->as_repr();
+-    }
+-}
++        // The aggregate writer already charges the full serialized result.
++        if (is_val<value_array>(val) || is_val<value_object>(val)) return val->as_string();
++        auto result = val->marked_repr();
++        local_chat::detail::RenderScope::checkpoint(result.length());
++        return result;
++    }
++}
++
++std::string value_to_string_repr(const value &val) { return marked_value_repr(val).str(); }
+ 
+ // stats utility
+ void value_t::stats_t::mark_used(const value & val, bool deep, int depth) {
+--- string.cpp
++++ native-string.cpp
+@@ -1,3 +1,5 @@
++#include "marked-text.h"
++namespace marked = local_chat::detail::marked;
+ #include "jinja/string.h"
+ #include "jinja/value.h"
+ #include "unicode.h"
+@@ -151,6 +153,7 @@
+ 
+ string & string::append(const string & other) {
+     for (const auto & part : other.parts) {
++        local_chat::detail::RenderScope::checkpoint(sizeof(string_part) + part.val.size());
+         parts.push_back(part);
+     }
+     return *this;
+@@ -181,19 +184,20 @@
+     });
+ }
+ string string::capitalize() {
+-    return apply_transform(*this, [](const std::string & s) {
+-        if (s.empty()) return s;
+-        std::string res = s;
+-        res[0] = ::toupper(static_cast<unsigned char>(res[0]));
+-        std::transform(res.begin() + 1, res.end(), res.begin() + 1, ::tolower);
+-        return res;
+-    });
++    for (auto &part : parts) {
++        auto &s = part.val;
++        if (s.empty()) continue;
++        if (!part.continuation) s[0] = ::toupper(static_cast<unsigned char>(s[0]));
++        auto first = s.begin() + (part.continuation ? 0 : 1);
++        std::transform(first, s.end(), first, [](unsigned char c) { return ::tolower(c); });
++    }
++    return *this;
+ }
+ string string::titlecase() {
+-    return apply_transform(*this, [](const std::string & s) {
+-        std::string res = s;
+-        bool capitalize_next = true;
+-        for (char &c : res) {
++    bool capitalize_next = true;
++    for (auto &part : parts) {
++        if (!part.continuation) capitalize_next = true;
++        for (char &c : part.val) {
+             if (isspace(static_cast<unsigned char>(c))) {
+                 capitalize_next = true;
+             } else if (capitalize_next) {
+@@ -203,8 +207,8 @@
+                 c = ::tolower(static_cast<unsigned char>(c));
+             }
+         }
+-        return res;
+-    });
++    }
++    return *this;
+ }
+ // mirrors Python str.isspace() (CPython Py_UNICODE_ISSPACE)
+ static bool is_unicode_whitespace(uint32_t cp) {
+@@ -298,7 +302,7 @@
+         if (keep_start < keep_end) {
+             new_parts.push_back({
+                 part.mark,
+-                part.val.substr(keep_start - part_start, keep_end - keep_start)
++                part.val.substr(keep_start - part_start, keep_end - keep_start), !new_parts.empty() && part.continuation
+             });
+         }
+     }

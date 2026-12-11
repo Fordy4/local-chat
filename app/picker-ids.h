@@ -1,0 +1,8 @@
+#define IDI_LOCAL_CHAT 101
+#define IDD_MODEL 110
+#define IDC_PLACES 111
+#define IDC_ENTRIES 112
+#define IDC_FILENAME 113
+#define IDC_UP 114
+#define IDC_FOLDER 115
+#define IDC_ERROR 116
